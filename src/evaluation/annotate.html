@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Разметка поиска по Unix</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: auto; max-width: 960px; padding: 0 16px; background: #f3f5f8;
+         color: #17273a; font: 16px/1.5 system-ui, sans-serif }
+  header, footer, nav { display: flex; flex-wrap: wrap; gap: 8px; align-items: center }
+  header, footer { padding: 14px 0; justify-content: space-between }
+  progress { width: 100%; accent-color: #087261 }
+  main { background: white; border: 1px solid #d5dee7; border-radius: 12px;
+         overflow-wrap: anywhere; padding: 20px }
+  section { background: #e4f4f0; border-radius: 8px; padding: 14px }
+  h1, h2 { font-size: 19px; line-height: 1.35; margin: 0 }
+  h2 { margin: 18px 0 4px }
+  p { white-space: pre-wrap; margin: 12px 0 0 }
+  a { color: #17588c }
+  footer { position: sticky; bottom: 0; background: #f3f5f8 }
+  button { font: inherit; color: inherit; background: white; cursor: pointer;
+           border: 1px solid #bdc9d6; padding: 8px 12px; border-radius: 8px }
+  button:disabled { opacity: .48; cursor: default }
+  button:enabled:hover { border-color: #087261 }
+  button[aria-pressed=true], #export { background: #086958; color: white }
+  #warning { width: 100%; color: #9e3219 }
+</style>
+
+<header>
+  <h1>Разметка поиска по Unix</h1>
+  <span id="status" role="status"></span>
+  <button id="export">Скачать qrels.tsv</button>
+  <progress id="progress" aria-label="Доля размеченных пар"></progress>
+  <strong id="warning" role="alert" hidden></strong>
+</header>
+<main>
+  <section>
+    <strong id="position"></strong>
+    <p id="query" lang="en"></p>
+  </section>
+  <h2 id="title" lang="en"></h2>
+  <a id="link" target="_blank" rel="noopener noreferrer">Открыть на Unix &amp; Linux Stack Exchange ↗</a>
+  <p id="text" lang="en"></p>
+</main>
+<footer>
+  <nav aria-label="Карточки">
+    <button id="prev">← Назад</button>
+    <button id="next">Вперёд →</button>
+  </nav>
+  <nav aria-label="Поставить оценку кнопкой или клавишей">
+    <button data-grade="0">0 · Мимо</button>
+    <button data-grade="1">1 · Частично полезен</button>
+    <button data-grade="2">2 · Та же задача</button>
+  </nav>
+</footer>
+
+<script type="application/json" id="pool">__POOL_JSON__</script>
+<script>
+  const el = id => document.getElementById(id);
+  const rows = JSON.parse(el("pool").textContent);
+  const key = "unix-judgments-__POOL_ID__";
+  const buttons = document.querySelectorAll("[data-grade]");
+  const grades = Array(rows.length).fill(null);
+  function warn() {
+    el("warning").hidden = false;
+    el("warning").textContent = "Автосохранение недоступно. Скачайте оценки до закрытия или обновления страницы.";
+  }
+  try {
+    const saved = JSON.parse(localStorage.getItem(key));
+    if (Array.isArray(saved) && saved.length === rows.length &&
+        saved.every(x => [null, 0, 1, 2].includes(x))) {
+      saved.forEach((value, i) => grades[i] = value);
+    }
+  } catch { warn(); }
+
+  function show(i) {
+    current = i;
+    const row = rows[i];
+    const done = grades.filter(x => x !== null).length;
+    el("status").textContent = `Размечено ${done} из ${rows.length}`;
+    el("progress").value = done / rows.length;
+    el("position").textContent = `Запрос ${row.query_id} · Карточка ${i + 1} из ${rows.length}`;
+    for (const field of ["query", "title", "text"]) el(field).textContent = row[field];
+    el("link").href = "https://unix.stackexchange.com/questions/" + encodeURIComponent(row.document_id);
+    el("prev").disabled = i === 0;
+    el("next").disabled = i === rows.length - 1;
+    el("export").disabled = !done;
+    for (const button of buttons) {
+      button.setAttribute("aria-pressed", String(grades[i] === Number(button.dataset.grade)));
+    }
+    window.scrollTo(0, 0);
+  }
+  function grade(value) {
+    grades[current] = value;
+    try { localStorage.setItem(key, JSON.stringify(grades)); } catch { warn(); }
+    show(Math.min(current + 1, rows.length - 1));
+  }
+  let current = Math.max(0, grades.indexOf(null));
+  show(current);
+  el("prev").onclick = () => show(current - 1);
+  el("next").onclick = () => show(current + 1);
+  for (const button of buttons) button.onclick = () => grade(Number(button.dataset.grade));
+  document.addEventListener("keydown", event => {
+    if (event.repeat || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    if (/^[012]$/.test(event.key)) grade(Number(event.key));
+  });
+  el("export").onclick = () => {
+    let tsv = "query-id\tcorpus-id\tscore\n";
+    rows.forEach((row, i) => {
+      if (grades[i] !== null) tsv += `${row.query_id}\t${row.document_id}\t${grades[i]}\n`;
+    });
+    const a = document.createElement("a");
+    a.download = "qrels.tsv";
+    a.href = URL.createObjectURL(new Blob([tsv], {type: "text/tab-separated-values;charset=utf-8"}));
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+</script>
+</html>

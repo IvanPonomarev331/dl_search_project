@@ -17,17 +17,58 @@ def main() -> int:
     commands.add_parser(
         "prepare-data", help="Download, validate, and prepare the pinned Unix corpus"
     )
-    parser.parse_args()
+    commands.add_parser("build-index", help="Build and save the hand-written BM25 index")
+    commands.add_parser("build-dense", help="Build or reuse the E5 document embeddings")
+    search_parser = commands.add_parser("search", help="Search prepared Unix questions")
+    search_parser.add_argument("query")
+    search_parser.add_argument("--top-k", type=int, default=10)
+    search_parser.add_argument("--method", choices=("bm25", "dense", "rrf"), default="bm25")
+    commands.add_parser(
+        "bm25-baseline", help="Prepare data, build index, evaluate, export annotation candidates"
+    )
+    retrieval = commands.add_parser(
+        "retrieval", help="Run BM25, E5 and RRF and export a pooled annotation file"
+    )
+    retrieval.add_argument("--skip-benchmark", action="store_true",
+                           help="Only generate the runs and pool for the local queries")
+    args = parser.parse_args()
     try:
-        stats = prepare_corpus(
-            PROJECT_ROOT / "configs/corpus.json",
-            PROJECT_ROOT / "data",
-            PROJECT_ROOT / "artifacts",
-        )
+        if args.command == "prepare-data":
+            result = prepare_corpus(
+                PROJECT_ROOT / "configs/corpus.json",
+                PROJECT_ROOT / "data",
+                PROJECT_ROOT / "artifacts",
+            )
+        else:
+            from src.retrieval.pipeline import (
+                build_dense, build_index, run_baseline, run_retrieval, search,
+            )
+
+            if args.command == "build-index":
+                index = build_index(PROJECT_ROOT)
+                result = {
+                    "documents": index.doc_count,
+                    "vocabulary": len(index.postings),
+                    "average_document_tokens": index.avg_doc_length,
+                    "index": "artifacts/index/bm25.json",
+                }
+            elif args.command == "build-dense":
+                index = build_dense(PROJECT_ROOT)
+                result = {
+                    "documents": len(index.doc_ids),
+                    "dimensions": index.embeddings.shape[1],
+                    "index": "artifacts/index/dense.pt",
+                }
+            elif args.command == "search":
+                result = search(PROJECT_ROOT, args.query, top_k=args.top_k, method=args.method)
+            elif args.command == "retrieval":
+                result = run_retrieval(PROJECT_ROOT, benchmark=not args.skip_benchmark)
+            else:
+                result = run_baseline(PROJECT_ROOT)
     except (OSError, ValueError) as error:
-        print(f"Data preparation failed: {error}", file=sys.stderr)
+        print(f"Command failed: {error}", file=sys.stderr)
         return 1
-    print(json.dumps(stats, ensure_ascii=False, indent=2))
+    print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 
 
