@@ -1,4 +1,4 @@
-"""Build, search and evaluate BM25, E5 and reciprocal rank fusion."""
+"""Build, search and evaluate BM25, E5, RRF and an optional cross-encoder."""
 
 import csv
 import json
@@ -15,6 +15,8 @@ from .bm25 import BM25
 from .dense import DenseIndex, E5Encoder, dense_index
 from .hybrid import Hybrid
 from .index import InvertedIndex
+from .ivf import ivf_index
+from .rerank import CrossEncoder
 from .tokenizer import TOKENIZER_VERSION, tokenize
 
 
@@ -84,19 +86,34 @@ def build_dense(root: Path) -> DenseIndex:
     return dense_index(root, corpus, E5Encoder(root), build=True)
 
 
-def _hybrid(root: Path, index: InvertedIndex, *, build: bool) -> Hybrid:
+def _hybrid(root: Path, index: InvertedIndex, *, build: bool, rerank: bool = False) -> Hybrid:
     config = json.loads((root / "configs/rrf.json").read_text(encoding="utf-8"))
+    corpus = _corpus_path(root)
     encoder = E5Encoder(root)
-    dense = dense_index(root, _corpus_path(root), encoder, build=build)
-    return Hybrid(_retriever(root, index), encoder, dense, **config)
+    dense = dense_index(root, corpus, encoder, build=build)
+    reranker = CrossEncoder(root, corpus, encoder.device) if rerank else None
+    return Hybrid(_retriever(root, index), encoder, dense, reranker=reranker, **config)
 
 
-def search(root: Path, query: str, top_k: int = 10, method: str = "bm25") -> dict:
+def search(root: Path, query: str, top_k: int = 10, method: str = "bm25", *,
+           ivf: bool = False, nlist: int | None = None, nprobe: int | None = None) -> dict:
+    if not ivf and (nlist is not None or nprobe is not None):
+        raise ValueError("--nlist and --nprobe require --ivf")
+    if ivf and method == "bm25":
+        raise ValueError("IVF requires --method dense, rrf or rerank")
     result = {"query": query, "method": method}
+
+    def backend(dense):
+        if not ivf:
+            return dense
+        index = ivf_index(root, dense, nlist=nlist, nprobe=nprobe, build=False)
+        result["ivf"] = {"nlist": index.nlist, "nprobe": index.nprobe}
+        return index
+
     if method == "dense":
         corpus = _corpus_path(root)
         encoder = E5Encoder(root)
-        dense = dense_index(root, corpus, encoder, build=False)
+        dense = backend(dense_index(root, corpus, encoder, build=False))
         vector = encoder.encode([query], is_query=True)[0]
         ranking = dense.search(vector, top_k)
         # Standalone dense search does not need the lexical index.
@@ -105,15 +122,16 @@ def search(root: Path, query: str, top_k: int = 10, method: str = "bm25") -> dic
             doc["_id"]: {"title": doc["title"], "url": doc["url"]}
             for doc in UnixCorpusDataset(corpus) if doc["_id"] in ids
         }
-    elif method in ("bm25", "rrf"):
+    elif method in ("bm25", "rrf", "rerank"):
         index = load_index(root)
         documents = index.documents
         if method == "bm25":
             result["tokens"] = tokenize(query)
             ranking = _retriever(root, index).search(result["tokens"], top_k=top_k)
         else:
-            hybrid = _hybrid(root, index, build=False)
-            ranking = next(hybrid.rankings([query], top_k))["rrf"]
+            hybrid = _hybrid(root, index, build=False, rerank=method == "rerank")
+            hybrid.dense = backend(hybrid.dense)
+            ranking = next(hybrid.rankings([query], top_k))[method]
     else:
         raise ValueError(f"Unknown method: {method}")
     result["results"] = [
@@ -152,6 +170,14 @@ def _provenance(root: Path, index: InvertedIndex, hybrid: Hybrid | None):
             "ranking_scope": "union_of_top_depth_from_each_method",
             "inputs": {"bm25": lexical, "dense": methods["dense"]},
         }
+        if hybrid.reranker is not None:
+            methods["rerank"] = {
+                "config": hybrid.reranker.config,
+                "device": hybrid.reranker.device,
+                "rerank_code_sha256": file_sha256(Path(__file__).with_name("rerank.py")),
+                "ranking_scope": "top_depth_rrf_candidates_by_cross_encoder_logit",
+                "inputs": {"rrf": methods["rrf"]},
+            }
     return methods
 
 
@@ -238,14 +264,16 @@ def run_baseline(root: Path) -> dict:
     return summary
 
 
-def run_retrieval(root: Path, *, benchmark: bool = True) -> dict:
+def run_retrieval(root: Path, *, benchmark: bool = True, rerank: bool = False) -> dict:
     prepare_corpus(root / "configs/corpus.json", root / "data", root / "artifacts")
     print("Building BM25 index", flush=True)
     index = build_index(root)
     print("Loading E5 and checking dense index", flush=True)
-    hybrid = _hybrid(root, index, build=True)
+    hybrid = _hybrid(root, index, build=True, rerank=rerank)
     result = {"annotations": _annotations(root, index, hybrid)}
     print("Saved artifacts/annotations/annotate.html", flush=True)
+    if rerank:
+        print("Saved additional candidates in artifacts/rerank/annotate.html", flush=True)
     if benchmark:
         summaries = evaluate_benchmark(root, index, hybrid)
         result["benchmark"] = {name: data["metrics"] for name, data in summaries.items()}

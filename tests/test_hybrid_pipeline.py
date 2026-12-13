@@ -99,6 +99,28 @@ class HybridPipelineTests(unittest.TestCase):
             run_retrieval(self.root)
         self.assertFalse((self.output / "annotations/annotate.html").exists())
 
+    def test_rerank_precedes_cutoff_and_does_not_change_rrf(self):
+        baseline = run_retrieval(self.root)
+        fused = jsonl(self.output / "rrf/annotation_candidates.jsonl")
+        # Promote the last of 12 candidates, outside the displayed RRF top ten.
+        with patch("src.retrieval.pipeline.CrossEncoder") as cls:
+            ce = cls.return_value
+            ce.config = {"depth": 12}
+            ce.device = "cpu"
+            ce.rerank.side_effect = lambda text, hits: [
+                (doc_id, float(-i)) for i, (doc_id, _) in enumerate(reversed(hits))
+            ]
+            result = run_retrieval(self.root, rerank=True)
+            first = search(self.root, "same", method="rerank", top_k=1)["results"][0]
+            self.assertEqual(len(ce.rerank.call_args.args[1]), 12)
+        self.assertEqual(baseline["benchmark"]["rrf"], result["benchmark"]["rrf"])
+        self.assertEqual(fused, jsonl(self.output / "rrf/annotation_candidates.jsonl"))
+        self.assertNotIn(first["document_id"], {r["document_id"] for r in fused})
+        hits = jsonl(self.output / "rerank/annotation_candidates.jsonl")
+        self.assertEqual(hits[0]["document_id"], first["document_id"])
+        self.assertEqual(result["benchmark"]["rerank"]["nDCG@10"], 0.)
+        self.assertEqual(result["benchmark"]["rerank"]["MAP"], 1 / 11)
+
 
 if __name__ == "__main__":
     unittest.main()
