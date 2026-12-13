@@ -46,32 +46,83 @@ def main() -> int:
     commands.add_parser(
         "prepare-data", help="Download, validate, and prepare the pinned Unix corpus"
     )
-    commands.add_parser("build-index", help="Build and save the BM25 inverted index")
-    search_parser = commands.add_parser("search", help="Search the saved BM25 index")
-    search_parser.add_argument("query", help="Free-text query")
-    search_parser.add_argument("--limit", type=int, default=10, help="Maximum results")
+    commands.add_parser("build-index", help="Build and save the hand-written BM25 index")
+    commands.add_parser("build-dense", help="Build or reuse the E5 document embeddings")
+    ivf_build = commands.add_parser("build-ivf", help="Build or reuse IVF on E5 embeddings")
+    ivf_build.add_argument("--nlist", type=int, help="Number of IVF cells")
+    commands.add_parser("ivf-benchmark", help="Compare IVF configurations with exact search")
+    search_parser = commands.add_parser("search", help="Search prepared Unix questions")
+    search_parser.add_argument("query")
+    search_parser.add_argument("--top-k", type=int, default=10)
+    search_parser.add_argument("--method", choices=("bm25", "dense", "rrf", "rerank"),
+                               default="bm25")
+    search_parser.add_argument("--ivf", action="store_true", help="Use IVF for the dense stage")
+    search_parser.add_argument("--nlist", type=int, help="Number of IVF cells in the index")
+    search_parser.add_argument("--nprobe", type=int, help="Number of IVF cells to search")
+    commands.add_parser(
+        "bm25-baseline", help="Prepare data, build index, evaluate, export annotation candidates"
+    )
+    retrieval = commands.add_parser(
+        "retrieval", help="Run BM25, E5 and RRF and export a pooled annotation file"
+    )
+    retrieval.add_argument("--skip-benchmark", action="store_true",
+                           help="Only generate the runs and pool for the local queries")
+    retrieval.add_argument("--rerank", action="store_true",
+                           help="Also rerank RRF candidates using the MiniLM cross-encoder")
     args = parser.parse_args()
-    if args.command == "search" and args.limit < 1:
-        search_parser.error("--limit must be at least 1")
-
-    config_path = PROJECT_ROOT / "configs/corpus.json"
-    data_dir = PROJECT_ROOT / "data"
-    artifacts_dir = PROJECT_ROOT / "artifacts"
     try:
         if args.command == "prepare-data":
-            stats = prepare_corpus(config_path, data_dir, artifacts_dir)
-            print(json.dumps(stats, ensure_ascii=False, indent=2))
-            return 0
-        dataset = json.loads(config_path.read_text(encoding="utf-8"))["dataset"]
-        index_path = artifacts_dir / "indexes" / dataset / "bm25.json.gz"
-        if args.command == "build-index":
-            build_index(data_dir / "processed" / dataset / "corpus.jsonl", index_path)
+            result = prepare_corpus(
+                PROJECT_ROOT / "configs/corpus.json",
+                PROJECT_ROOT / "data",
+                PROJECT_ROOT / "artifacts",
+            )
         else:
-            print_results(index_path, args.query, args.limit)
+            from src.retrieval.pipeline import (
+                build_dense, build_index, run_baseline, run_retrieval, search,
+            )
+
+            if args.command == "build-index":
+                index = build_index(PROJECT_ROOT)
+                result = {
+                    "documents": index.doc_count,
+                    "vocabulary": len(index.postings),
+                    "average_document_tokens": index.avg_doc_length,
+                    "index": "artifacts/index/bm25.json",
+                }
+            elif args.command == "build-dense":
+                index = build_dense(PROJECT_ROOT)
+                result = {
+                    "documents": len(index.doc_ids),
+                    "dimensions": index.embeddings.shape[1],
+                    "index": "artifacts/index/dense.pt",
+                }
+            elif args.command == "build-ivf":
+                from src.retrieval.ivf import ivf_index
+
+                index = ivf_index(PROJECT_ROOT, build_dense(PROJECT_ROOT), build=True,
+                                  nlist=args.nlist, nprobe=1)
+                result = {
+                    "documents": len(index.doc_ids), "nlist": index.nlist,
+                    "extra_bytes": index.extra_bytes,
+                    "index": f"artifacts/index/ivf_{index.nlist}.pt",
+                }
+            elif args.command == "ivf-benchmark":
+                from src.evaluation.ivf_benchmark import run_ivf_benchmark
+
+                result = run_ivf_benchmark(PROJECT_ROOT)
+            elif args.command == "search":
+                result = search(PROJECT_ROOT, args.query, top_k=args.top_k, method=args.method,
+                                ivf=args.ivf, nlist=args.nlist, nprobe=args.nprobe)
+            elif args.command == "retrieval":
+                result = run_retrieval(PROJECT_ROOT, benchmark=not args.skip_benchmark,
+                                       rerank=args.rerank)
+            else:
+                result = run_baseline(PROJECT_ROOT)
     except (OSError, ValueError) as error:
-        operation = "Data preparation" if args.command == "prepare-data" else args.command
-        print(f"{operation} failed: {error}", file=sys.stderr)
+        print(f"Command failed: {error}", file=sys.stderr)
         return 1
+    print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 
 
