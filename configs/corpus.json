@@ -1,0 +1,30 @@
+{
+  "dataset": "cqadupstack-unix",
+  "seed": 20260605,
+  "source": {
+    "repository": "https://huggingface.co/datasets/mteb/cqadupstack-unix",
+    "revision": "3197b09145642430d9db451fcdc1e1987e54d74c",
+    "upstream": "https://github.com/D1Doris/CQADupStack",
+    "upstream_license": "CC-BY-SA-3.0",
+    "upstream_paper": "https://eltimster.github.io/www/pubs/adcs2015.pdf",
+    "files": {
+      "corpus.jsonl": {
+        "url": "https://huggingface.co/datasets/mteb/cqadupstack-unix/resolve/3197b09145642430d9db451fcdc1e1987e54d74c/corpus.jsonl",
+        "sha256": "fd1c0922dc036962440cfc9d440574ca0e22bfcbc5f6059072e7339fdb8d569e"
+      },
+      "queries.jsonl": {
+        "url": "https://huggingface.co/datasets/mteb/cqadupstack-unix/resolve/3197b09145642430d9db451fcdc1e1987e54d74c/queries.jsonl",
+        "sha256": "2ed3a6d73a03c06213e5f05f74126d7187528e9d26917d8562d312226947aea9"
+      },
+      "qrels.tsv": {
+        "url": "https://huggingface.co/datasets/mteb/cqadupstack-unix/resolve/3197b09145642430d9db451fcdc1e1987e54d74c/qrels/test.tsv",
+        "sha256": "a7bd24ce081b0bb892602e9b0067017dc66fd03e7593563ad095cb3cd05e92ed"
+      }
+    }
+  },
+  "expected_counts": {
+    "documents": 47382,
+    "queries": 1072,
+    "qrels": 1693
+  }
+}
